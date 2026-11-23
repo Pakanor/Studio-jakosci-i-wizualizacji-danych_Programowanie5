@@ -1,0 +1,131 @@
+RAPORT ZMIAN (AUDIT LOG)
+========================================
+
+Czas:        2026-11-23T13:30:51.437096+00:00
+Operacja:    drop_exact_duplicates
+Parametry:   {}
+Rekordy przed: 20670
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.446848+00:00
+Operacja:    impute_missing
+Parametry:   {'column': 'MedInc', 'strategy': 'median', 'fill_value': '3.5349'}
+Rekordy przed: 1577
+Rekordy po:    0
+----------------------------------------
+Czas:        2026-11-23T13:30:51.456632+00:00
+Operacja:    impute_missing
+Parametry:   {'column': 'HouseAge', 'strategy': 'median', 'fill_value': '29.0'}
+Rekordy przed: 1038
+Rekordy po:    0
+----------------------------------------
+Czas:        2026-11-23T13:30:51.459646+00:00
+Operacja:    impute_missing
+Parametry:   {'column': 'AveRooms', 'strategy': 'median', 'fill_value': '5.234177215189874'}
+Rekordy przed: 1048
+Rekordy po:    0
+----------------------------------------
+Czas:        2026-11-23T13:30:51.462282+00:00
+Operacja:    impute_missing
+Parametry:   {'column': 'AveBedrms', 'strategy': 'median', 'fill_value': '1.0488188976377952'}
+Rekordy przed: 1015
+Rekordy po:    0
+----------------------------------------
+Czas:        2026-11-23T13:30:51.464810+00:00
+Operacja:    impute_missing
+Parametry:   {'column': 'Population', 'strategy': 'median', 'fill_value': '1165.0'}
+Rekordy przed: 1060
+Rekordy po:    0
+----------------------------------------
+Czas:        2026-11-23T13:30:51.475062+00:00
+Operacja:    impute_missing
+Parametry:   {'column': 'AveOccup', 'strategy': 'median', 'fill_value': '2.816871756856931'}
+Rekordy przed: 1010
+Rekordy po:    0
+----------------------------------------
+Czas:        2026-11-23T13:30:51.477706+00:00
+Operacja:    impute_missing
+Parametry:   {'column': 'Latitude', 'strategy': 'median', 'fill_value': '34.26'}
+Rekordy przed: 1027
+Rekordy po:    0
+----------------------------------------
+Czas:        2026-11-23T13:30:51.480017+00:00
+Operacja:    impute_missing
+Parametry:   {'column': 'Longitude', 'strategy': 'median', 'fill_value': '-118.5'}
+Rekordy przed: 1039
+Rekordy po:    0
+----------------------------------------
+Czas:        2026-11-23T13:30:51.486675+00:00
+Operacja:    impute_missing
+Parametry:   {'column': 'MedHouseVal', 'strategy': 'median', 'fill_value': '1.799'}
+Rekordy przed: 1041
+Rekordy po:    0
+----------------------------------------
+Czas:        2026-11-23T13:30:51.487727+00:00
+Operacja:    apply_range_rule
+Parametry:   {'column': 'MedInc', 'min': 0.0, 'max': None, 'violations': 11}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.491243+00:00
+Operacja:    apply_range_rule
+Parametry:   {'column': 'HouseAge', 'min': 0.0, 'max': 100.0, 'violations': 0}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.491960+00:00
+Operacja:    apply_range_rule
+Parametry:   {'column': 'AveRooms', 'min': 1.0, 'max': None, 'violations': 2}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.492504+00:00
+Operacja:    apply_range_rule
+Parametry:   {'column': 'Population', 'min': 0.0, 'max': None, 'violations': 0}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.493545+00:00
+Operacja:    apply_range_rule
+Parametry:   {'column': 'AveOccup', 'min': 0.0, 'max': None, 'violations': 0}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.494278+00:00
+Operacja:    apply_range_rule
+Parametry:   {'column': 'Latitude', 'min': 32.0, 'max': 42.0, 'violations': 0}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.497257+00:00
+Operacja:    apply_range_rule
+Parametry:   {'column': 'Longitude', 'min': -125.0, 'max': -114.0, 'violations': 0}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.497846+00:00
+Operacja:    apply_range_rule
+Parametry:   {'column': 'MedHouseVal', 'min': 0.0, 'max': None, 'violations': 0}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.509362+00:00
+Operacja:    detect_outliers
+Parametry:   {'column': 'AveRooms', 'method': 'iqr', 'factor': 1.5, 'outliers': 633}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.512187+00:00
+Operacja:    detect_outliers
+Parametry:   {'column': 'MedHouseVal', 'method': 'iqr', 'factor': 1.5, 'outliers': 1122}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+Czas:        2026-11-23T13:30:51.523015+00:00
+Operacja:    detect_outliers
+Parametry:   {'column': 'Population', 'method': 'iqr', 'factor': 1.5, 'outliers': 1271}
+Rekordy przed: 20644
+Rekordy po:    20644
+----------------------------------------
+
+Łączna liczba operacji: 21
