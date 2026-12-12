@@ -34,7 +34,7 @@ OUTLIER_COLUMNS = ["AveRooms", "MedHouseVal", "Population"]
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Lab 6 — pipeline czyszczenia danych (Pandas, bez GUI)."
+        description="Pipeline czyszczenia danych (Pandas, bez GUI)."
     )
     parser.add_argument("input_csv", help="Ścieżka do pliku CSV wejściowego")
     parser.add_argument(
