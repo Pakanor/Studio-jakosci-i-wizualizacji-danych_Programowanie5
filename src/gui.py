@@ -1,0 +1,606 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import pandas as pd
+
+try:
+    from .session import AuditEntry, DataSession
+    from .cleaning import (
+        clip_outliers,
+        detect_outliers,
+        drop_outliers,
+        drop_range_violations,
+        drop_rows_with_missing,
+        apply_range_rule,
+        impute_missing,
+        mark_outliers,
+    )
+    from .visualization import numeric_columns
+except ImportError:
+    from session import AuditEntry, DataSession
+    from cleaning import (
+        clip_outliers,
+        detect_outliers,
+        drop_outliers,
+        drop_range_violations,
+        drop_rows_with_missing,
+        apply_range_rule,
+        impute_missing,
+        mark_outliers,
+    )
+    from visualization import numeric_columns
+
+PREVIEW_LIMIT = 100
+
+
+def _format_value(value: object) -> str:
+    try:
+        if pd.isna(value):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, float):
+        return f"{value:.6g}"
+    return str(value)
+
+
+def preview_data(
+    session: DataSession | None, limit: int = PREVIEW_LIMIT
+) -> tuple[list[str], list[list[str]]]:
+    if session is None:
+        return [], []
+    frame = session.current
+    rows = [
+        [_format_value(value) for value in row]
+        for row in frame.head(limit).itertuples(index=False, name=None)
+    ]
+    return list(frame.columns), rows
+
+
+def profile_data(session: DataSession | None) -> list[list[str]]:
+    if session is None:
+        return []
+    profile = session.profile()
+    return [
+        [
+            str(index),
+            str(row["dtype"]),
+            str(int(row["missing"])),
+            _format_value(row["missing_pct"]),
+            str(int(row["unique"])),
+        ]
+        for index, row in profile.iterrows()
+    ]
+
+
+def stats_data(session: DataSession | None) -> tuple[list[str], list[list[str]]]:
+    if session is None:
+        return [], []
+    stats = session.summary_stats()
+    if stats.empty:
+        return [], []
+    rows = [
+        [str(index)] + [_format_value(value) for value in stats.loc[index]]
+        for index in stats.index
+    ]
+    return list(stats.columns), rows
+
+
+def audit_data(session: DataSession | None) -> list[list[str]]:
+    if session is None:
+        return []
+    return [
+        [entry.timestamp, entry.operation, str(entry.params), f"{entry.before} -> {entry.after}"]
+        for entry in session.audit_log
+    ]
+
+
+class DataStudioApp:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.session: DataSession | None = None
+        self._operation_widgets: list[ttk.Widget] = []
+        self.var_status = tk.StringVar(value="Nie wczytano danych.")
+        self.var_file = tk.StringVar(value="Nie wczytano pliku.")
+        self.var_preview_info = tk.StringVar(value="")
+        self.var_records = tk.StringVar(value="—")
+        self.var_columns_count = tk.StringVar(value="—")
+        self.var_duplicates = tk.StringVar(value="—")
+        self.var_missing_column = tk.StringVar()
+        self.var_strategy = tk.StringVar(value="median")
+        self.var_constant = tk.StringVar()
+        self.var_dup_key = tk.StringVar()
+        self.var_range_column = tk.StringVar()
+        self.var_range_min = tk.StringVar()
+        self.var_range_max = tk.StringVar()
+        self.var_outlier_column = tk.StringVar()
+        self.var_iqr_factor = tk.StringVar(value="1.5")
+        self.root.title("Studio jakości i wizualizacji danych")
+        self.root.geometry("1150x720")
+        self.root.minsize(900, 560)
+        self._build_widgets()
+        self._refresh_all()
+
+    def _build_widgets(self) -> None:
+        status = ttk.Label(
+            self.root, textvariable=self.var_status, relief=tk.SUNKEN, anchor=tk.W
+        )
+        status.pack(side=tk.BOTTOM, fill=tk.X)
+
+        header = ttk.Frame(self.root, padding=8)
+        header.pack(side=tk.TOP, fill=tk.X)
+        ttk.Button(header, text="Wczytaj plik CSV...", command=self.on_load_clicked).pack(
+            side=tk.LEFT
+        )
+        self.btn_reset = ttk.Button(
+            header, text="Przywróć dane surowe", command=self.on_reset_clicked, state=tk.DISABLED
+        )
+        self.btn_reset.pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Label(header, textvariable=self.var_file).pack(side=tk.LEFT, padx=(16, 0))
+
+        notebook = ttk.Notebook(self.root)
+        notebook.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
+
+        tab_data = ttk.Frame(notebook)
+        notebook.add(tab_data, text="Dane")
+        ttk.Label(tab_data, textvariable=self.var_preview_info).pack(
+            side=tk.TOP, fill=tk.X, pady=(6, 0), padx=8
+        )
+        self.preview_tree = self._make_tree(tab_data, ())
+
+        tab_profile = ttk.Frame(notebook)
+        notebook.add(tab_profile, text="Profil")
+        summary = ttk.Frame(tab_profile, padding=8)
+        summary.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(summary, text="Rekordy:").grid(row=0, column=0, sticky=tk.W)
+        ttk.Label(summary, textvariable=self.var_records).grid(row=0, column=1, sticky=tk.W, padx=(4, 16))
+        ttk.Label(summary, text="Kolumny:").grid(row=0, column=2, sticky=tk.W)
+        ttk.Label(summary, textvariable=self.var_columns_count).grid(row=0, column=3, sticky=tk.W, padx=(4, 16))
+        ttk.Label(summary, text="Pełne duplikaty:").grid(row=0, column=4, sticky=tk.W)
+        ttk.Label(summary, textvariable=self.var_duplicates).grid(row=0, column=5, sticky=tk.W, padx=(4, 0))
+        ttk.Label(tab_profile, text="Profil kolumn:").pack(side=tk.TOP, fill=tk.X, padx=8)
+        self.profile_tree = self._make_tree(
+            tab_profile, ("Kolumna", "Typ", "Braki", "Braki (%)", "Unikalne wartości")
+        )
+        ttk.Label(tab_profile, text="Statystyki opisowe (kolumny numeryczne):").pack(
+            side=tk.TOP, fill=tk.X, padx=8, pady=(8, 0)
+        )
+        self.stats_tree = self._make_tree(tab_profile, ())
+
+        tab_clean = ttk.Frame(notebook)
+        notebook.add(tab_clean, text="Czyszczenie")
+        self._build_cleaning_tab(tab_clean)
+
+        tab_audit = ttk.Frame(notebook)
+        notebook.add(tab_audit, text="Dziennik zmian")
+        ttk.Label(
+            tab_audit,
+            text="Operacje wykonane w bieżącej sesji (audit log):",
+        ).pack(side=tk.TOP, fill=tk.X, padx=8, pady=(6, 0))
+        self.audit_tree = self._make_tree(
+            tab_audit, ("Czas", "Operacja", "Parametry", "Rekordy (przed -> po)")
+        )
+
+    def _make_tree(self, parent: ttk.Widget, columns: tuple[str, ...]) -> ttk.Treeview:
+        frame = ttk.Frame(parent)
+        frame.pack(fill=tk.BOTH, expand=True)
+        tree = ttk.Treeview(frame, columns=columns, show="headings")
+        yscroll = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=tree.yview)
+        xscroll = ttk.Scrollbar(frame, orient=tk.HORIZONTAL, command=tree.xview)
+        tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        yscroll.grid(row=0, column=1, sticky="ns")
+        xscroll.grid(row=1, column=0, sticky="ew")
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        for column in columns:
+            tree.heading(column, text=column)
+            tree.column(column, width=140, anchor=tk.W)
+        return tree
+
+    def _build_cleaning_tab(self, parent: ttk.Widget) -> None:
+        missing_frame = ttk.LabelFrame(parent, text="Braki danych", padding=8)
+        missing_frame.pack(fill=tk.X, padx=8, pady=(8, 4))
+        ttk.Label(missing_frame, text="Kolumna:").grid(row=0, column=0, sticky=tk.W)
+        self.combo_missing_column = ttk.Combobox(
+            missing_frame, textvariable=self.var_missing_column, state="readonly", width=24
+        )
+        self.combo_missing_column.grid(row=0, column=1, padx=(4, 12), sticky=tk.W)
+        ttk.Label(missing_frame, text="Strategia:").grid(row=0, column=2, sticky=tk.W)
+        self.combo_strategy = ttk.Combobox(
+            missing_frame,
+            textvariable=self.var_strategy,
+            values=["median", "mode", "constant"],
+            state="readonly",
+            width=12,
+        )
+        self.combo_strategy.grid(row=0, column=3, padx=(4, 12), sticky=tk.W)
+        self.combo_strategy.bind(
+            "<<ComboboxSelected>>", lambda _event: self._sync_constant_entry()
+        )
+        ttk.Label(missing_frame, text="Stała:").grid(row=0, column=4, sticky=tk.W)
+        self.entry_constant = ttk.Entry(missing_frame, textvariable=self.var_constant, width=16)
+        self.entry_constant.grid(row=0, column=5, padx=(4, 12), sticky=tk.W)
+        self.btn_drop_missing = ttk.Button(
+            missing_frame,
+            text="Usuń wiersze z brakami",
+            command=self.on_drop_missing_rows,
+        )
+        self.btn_drop_missing.grid(row=0, column=6, padx=(0, 8), sticky=tk.W)
+        self.btn_impute = ttk.Button(
+            missing_frame, text="Uzupełnij braki", command=self.on_impute_missing
+        )
+        self.btn_impute.grid(row=0, column=7, sticky=tk.W)
+
+        duplicates_frame = ttk.LabelFrame(parent, text="Duplikaty", padding=8)
+        duplicates_frame.pack(fill=tk.X, padx=8, pady=4)
+        self.btn_drop_duplicates = ttk.Button(
+            duplicates_frame,
+            text="Usuń pełne duplikaty",
+            command=self.on_drop_exact_duplicates,
+        )
+        self.btn_drop_duplicates.grid(row=0, column=0, sticky=tk.W)
+        ttk.Label(duplicates_frame, text="Klucz:").grid(row=0, column=1, padx=(16, 0), sticky=tk.W)
+        self.combo_dup_key = ttk.Combobox(
+            duplicates_frame, textvariable=self.var_dup_key, state="readonly", width=24
+        )
+        self.combo_dup_key.grid(row=0, column=2, padx=(4, 8), sticky=tk.W)
+        self.btn_drop_duplicates_key = ttk.Button(
+            duplicates_frame,
+            text="Usuń duplikaty po kluczu",
+            command=self.on_drop_duplicates_by_key,
+        )
+        self.btn_drop_duplicates_key.grid(row=0, column=3, sticky=tk.W)
+
+        range_frame = ttk.LabelFrame(parent, text="Reguła zakresu (tylko raport lub usunięcie)", padding=8)
+        range_frame.pack(fill=tk.X, padx=8, pady=4)
+        ttk.Label(range_frame, text="Kolumna:").grid(row=0, column=0, sticky=tk.W)
+        self.combo_range_column = ttk.Combobox(
+            range_frame, textvariable=self.var_range_column, state="readonly", width=24
+        )
+        self.combo_range_column.grid(row=0, column=1, padx=(4, 12), sticky=tk.W)
+        ttk.Label(range_frame, text="Min:").grid(row=0, column=2, sticky=tk.W)
+        self.entry_range_min = ttk.Entry(range_frame, textvariable=self.var_range_min, width=14)
+        self.entry_range_min.grid(row=0, column=3, padx=(4, 12), sticky=tk.W)
+        ttk.Label(range_frame, text="Max:").grid(row=0, column=4, sticky=tk.W)
+        self.entry_range_max = ttk.Entry(range_frame, textvariable=self.var_range_max, width=14)
+        self.entry_range_max.grid(row=0, column=5, padx=(4, 12), sticky=tk.W)
+        self.btn_range_check = ttk.Button(
+            range_frame, text="Sprawdź zakres", command=self.on_check_range
+        )
+        self.btn_range_check.grid(row=0, column=6, padx=(0, 8), sticky=tk.W)
+        self.btn_range_drop = ttk.Button(
+            range_frame,
+            text="Usuń rekordy poza zakresem",
+            command=self.on_drop_range_violations,
+        )
+        self.btn_range_drop.grid(row=0, column=7, sticky=tk.W)
+
+        outlier_frame = ttk.LabelFrame(parent, text="Obserwacje odstające (IQR)", padding=8)
+        outlier_frame.pack(fill=tk.X, padx=8, pady=4)
+        ttk.Label(outlier_frame, text="Kolumna:").grid(row=0, column=0, sticky=tk.W)
+        self.combo_outlier_column = ttk.Combobox(
+            outlier_frame, textvariable=self.var_outlier_column, state="readonly", width=24
+        )
+        self.combo_outlier_column.grid(row=0, column=1, padx=(4, 12), sticky=tk.W)
+        ttk.Label(outlier_frame, text="Współczynnik:").grid(row=0, column=2, sticky=tk.W)
+        self.entry_iqr_factor = ttk.Entry(
+            outlier_frame, textvariable=self.var_iqr_factor, width=10
+        )
+        self.entry_iqr_factor.grid(row=0, column=3, padx=(4, 12), sticky=tk.W)
+        self.btn_outlier_detect = ttk.Button(
+            outlier_frame, text="Wykryj", command=self.on_detect_outliers
+        )
+        self.btn_outlier_detect.grid(row=0, column=4, padx=(0, 8), sticky=tk.W)
+        self.btn_outlier_mark = ttk.Button(
+            outlier_frame, text="Oznacz", command=self.on_mark_outliers
+        )
+        self.btn_outlier_mark.grid(row=0, column=5, padx=(0, 8), sticky=tk.W)
+        self.btn_outlier_clip = ttk.Button(
+            outlier_frame, text="Przytnij", command=self.on_clip_outliers
+        )
+        self.btn_outlier_clip.grid(row=0, column=6, padx=(0, 8), sticky=tk.W)
+        self.btn_outlier_drop = ttk.Button(
+            outlier_frame, text="Usuń outliery", command=self.on_drop_outliers
+        )
+        self.btn_outlier_drop.grid(row=0, column=7, sticky=tk.W)
+
+        self._operation_widgets = [
+            self.combo_missing_column,
+            self.combo_strategy,
+            self.entry_constant,
+            self.btn_drop_missing,
+            self.btn_impute,
+            self.btn_drop_duplicates,
+            self.combo_dup_key,
+            self.btn_drop_duplicates_key,
+            self.combo_range_column,
+            self.entry_range_min,
+            self.entry_range_max,
+            self.btn_range_check,
+            self.btn_range_drop,
+            self.combo_outlier_column,
+            self.entry_iqr_factor,
+            self.btn_outlier_detect,
+            self.btn_outlier_mark,
+            self.btn_outlier_clip,
+            self.btn_outlier_drop,
+        ]
+
+    def _refresh_all(self) -> None:
+        self._refresh_preview()
+        self._refresh_profile()
+        self._refresh_cleaning_controls()
+        self._fill_tree(self.audit_tree, audit_data(self.session))
+        loaded = self.session is not None
+        self.btn_reset.configure(state=tk.NORMAL if loaded else tk.DISABLED)
+        for widget in self._operation_widgets:
+            if isinstance(widget, ttk.Combobox):
+                widget.configure(state="readonly" if loaded else "disabled")
+            else:
+                widget.configure(state=tk.NORMAL if loaded else tk.DISABLED)
+        self._sync_constant_entry()
+
+    def _set_tree_columns(self, tree: ttk.Treeview, columns: list[str]) -> None:
+        tree.configure(columns=columns)
+        for column in columns:
+            tree.heading(column, text=column)
+            tree.column(column, width=140, anchor=tk.W)
+
+    def _refresh_preview(self) -> None:
+        columns, rows = preview_data(self.session)
+        self._set_tree_columns(self.preview_tree, columns)
+        self._fill_tree(self.preview_tree, rows)
+        if self.session is None:
+            self.var_preview_info.set("Brak danych — wczytaj plik CSV.")
+        else:
+            total = len(self.session.current)
+            self.var_preview_info.set(
+                f"Podgląd pierwszych {len(rows)} z {total} rekordów (bieżący zbiór)."
+            )
+
+    def _refresh_profile(self) -> None:
+        if self.session is None:
+            self.var_records.set("—")
+            self.var_columns_count.set("—")
+            self.var_duplicates.set("—")
+            self._fill_tree(self.profile_tree, [])
+            self._set_tree_columns(self.stats_tree, [])
+            self._fill_tree(self.stats_tree, [])
+            return
+        self.var_records.set(str(len(self.session.current)))
+        self.var_columns_count.set(str(len(self.session.current.columns)))
+        self.var_duplicates.set(str(self.session.duplicate_count()))
+        self._fill_tree(self.profile_tree, profile_data(self.session))
+        stat_columns, stat_rows = stats_data(self.session)
+        self._set_tree_columns(self.stats_tree, ["Statystyka", *stat_columns])
+        self._fill_tree(self.stats_tree, stat_rows)
+
+    def _refresh_cleaning_controls(self) -> None:
+        if self.session is None:
+            all_columns: list[str] = []
+            numeric: list[str] = []
+        else:
+            all_columns = list(self.session.current.columns)
+            numeric = numeric_columns(self.session)
+        for combo, variable, values in (
+            (self.combo_missing_column, self.var_missing_column, all_columns),
+            (self.combo_dup_key, self.var_dup_key, all_columns),
+            (self.combo_range_column, self.var_range_column, numeric),
+            (self.combo_outlier_column, self.var_outlier_column, numeric),
+        ):
+            combo.configure(values=values)
+            if variable.get() not in values:
+                variable.set(values[0] if values else "")
+
+    def _sync_constant_entry(self) -> None:
+        if self.session is None or self.var_strategy.get() != "constant":
+            self.entry_constant.configure(state=tk.DISABLED)
+        else:
+            self.entry_constant.configure(state=tk.NORMAL)
+
+    def _parse_optional_float(self, text: str, label: str) -> float | None:
+        stripped = text.strip()
+        if not stripped:
+            return None
+        try:
+            return float(stripped)
+        except ValueError:
+            raise ValueError(
+                f"Pole {label} musi być liczbą, otrzymano: '{text}'. "
+                "Popraw wartość i spróbuj ponownie."
+            ) from None
+
+    def _parse_range(self) -> tuple[float | None, float | None]:
+        min_val = self._parse_optional_float(self.var_range_min.get(), "Min")
+        max_val = self._parse_optional_float(self.var_range_max.get(), "Max")
+        if min_val is None and max_val is None:
+            raise ValueError("Podaj co najmniej jedną granicę zakresu (min lub max).")
+        if min_val is not None and max_val is not None and min_val > max_val:
+            raise ValueError(
+                f"Granica min ({min_val}) nie może być większa od max ({max_val})."
+            )
+        return min_val, max_val
+
+    def _parse_iqr_factor(self) -> float:
+        text = self.var_iqr_factor.get().strip()
+        try:
+            factor = float(text)
+        except ValueError:
+            raise ValueError(
+                f"Współczynnik IQR musi być liczbą dodatnią, otrzymano: '{text}'."
+            ) from None
+        if factor <= 0:
+            raise ValueError(
+                f"Współczynnik IQR musi być liczbą dodatnią, otrzymano: '{text}'."
+            )
+        return factor
+
+    def on_drop_missing_rows(self) -> None:
+        column = self.var_missing_column.get()
+        self._apply(lambda session: drop_rows_with_missing(session, column))
+
+    def on_impute_missing(self) -> None:
+        if self.session is None:
+            return
+        column = self.var_missing_column.get()
+        strategy = self.var_strategy.get()
+        constant_value: object = None
+        if strategy == "constant":
+            text = self.var_constant.get().strip()
+            if not text:
+                messagebox.showerror(
+                    "Brak wartości stałej",
+                    "Dla strategii imputacji stałą podaj wartość w polu Stała.",
+                )
+                return
+            try:
+                constant_value = float(text)
+            except ValueError:
+                constant_value = text
+        self._apply(
+            lambda session: impute_missing(
+                session, column, strategy=strategy, constant_value=constant_value
+            )
+        )
+
+    def on_drop_exact_duplicates(self) -> None:
+        self._apply(lambda session: session.drop_exact_duplicates())
+
+    def on_drop_duplicates_by_key(self) -> None:
+        key = self.var_dup_key.get()
+        self._apply(lambda session: session.drop_duplicates_by_key(key))
+
+    def on_check_range(self) -> None:
+        if self.session is None:
+            return
+        column = self.var_range_column.get()
+        try:
+            min_val, max_val = self._parse_range()
+        except ValueError as exc:
+            messagebox.showerror("Nieprawidłowy zakres", str(exc))
+            self.var_status.set(f"Błąd zakresu: {exc}")
+            return
+        self._apply(
+            lambda session: apply_range_rule(session, column, min_val, max_val)
+        )
+
+    def on_drop_range_violations(self) -> None:
+        if self.session is None:
+            return
+        column = self.var_range_column.get()
+        try:
+            min_val, max_val = self._parse_range()
+        except ValueError as exc:
+            messagebox.showerror("Nieprawidłowy zakres", str(exc))
+            self.var_status.set(f"Błąd zakresu: {exc}")
+            return
+        self._apply(
+            lambda session: drop_range_violations(session, column, min_val, max_val)
+        )
+
+    def _outlier_factor_or_none(self) -> float | None:
+        try:
+            return self._parse_iqr_factor()
+        except ValueError as exc:
+            messagebox.showerror("Nieprawidłowy współczynnik IQR", str(exc))
+            self.var_status.set(f"Błąd współczynnika IQR: {exc}")
+            return None
+
+    def on_detect_outliers(self) -> None:
+        factor = self._outlier_factor_or_none()
+        if factor is None:
+            return
+        column = self.var_outlier_column.get()
+        self._apply(lambda session: detect_outliers(session, column, factor=factor))
+
+    def on_mark_outliers(self) -> None:
+        factor = self._outlier_factor_or_none()
+        if factor is None:
+            return
+        column = self.var_outlier_column.get()
+        self._apply(lambda session: mark_outliers(session, column, factor=factor))
+
+    def on_clip_outliers(self) -> None:
+        factor = self._outlier_factor_or_none()
+        if factor is None:
+            return
+        column = self.var_outlier_column.get()
+        self._apply(lambda session: clip_outliers(session, column, factor=factor))
+
+    def on_drop_outliers(self) -> None:
+        factor = self._outlier_factor_or_none()
+        if factor is None:
+            return
+        column = self.var_outlier_column.get()
+        self._apply(lambda session: drop_outliers(session, column, factor=factor))
+
+    def _fill_tree(self, tree: ttk.Treeview, rows: list[list[str]]) -> None:
+        for item in tree.get_children():
+            tree.delete(item)
+        for index, row in enumerate(rows):
+            tree.insert("", tk.END, iid=str(index), values=row)
+
+    def on_load_clicked(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Wybierz plik CSV",
+            filetypes=[("Pliki CSV", "*.csv"), ("Wszystkie pliki", "*.*")],
+        )
+        if path:
+            self.load_from_path(Path(path))
+
+    def load_from_path(self, path: Path) -> bool:
+        try:
+            session = DataSession.from_csv(path)
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            messagebox.showerror(
+                "Nie można wczytać pliku",
+                f"{exc}\n\nWybierz poprawny plik CSV (separator: przecinek lub średnik).",
+            )
+            self.var_status.set(f"Błąd wczytywania pliku: {exc}")
+            return False
+        self.session = session
+        self.var_file.set(f"Plik: {path}")
+        self._refresh_all()
+        self.var_status.set(
+            f"Wczytano {path.name}: {len(session.current)} rekordów, "
+            f"{len(session.current.columns)} kolumn."
+        )
+        return True
+
+    def on_reset_clicked(self) -> None:
+        if self.session is None:
+            return
+        entry = self.session.reset()
+        self._refresh_all()
+        self.var_status.set(
+            f"Przywrócono dane surowe: {entry.before} -> {entry.after} rekordów."
+        )
+
+    def _apply(self, operation: Callable[[DataSession], AuditEntry]) -> None:
+        if self.session is None:
+            return
+        try:
+            entry = operation(self.session)
+        except (ValueError, KeyError) as exc:
+            messagebox.showerror("Nie można wykonać operacji", str(exc))
+            self.var_status.set(f"Błąd operacji: {exc}")
+            return
+        self._refresh_all()
+        self.var_status.set(
+            f"{entry.operation}: {entry.before} -> {entry.after} | {entry.params}"
+        )
+
+
+def main() -> None:
+    root = tk.Tk()
+    DataStudioApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
