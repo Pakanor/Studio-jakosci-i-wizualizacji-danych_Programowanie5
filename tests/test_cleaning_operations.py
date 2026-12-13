@@ -10,11 +10,16 @@ import pandas as pd
 
 from src.session import DataSession
 from src.cleaning import (
+    apply_range_rule,
     clip_outliers,
+    detect_outliers,
     drop_outliers,
     drop_range_violations,
+    impute_missing,
     mark_outliers,
 )
+
+MESSY_CSV = Path(__file__).resolve().parent / "test_data_files" / "messy.csv"
 
 
 def make_session() -> DataSession:
@@ -83,6 +88,48 @@ class TestOutlierActions(unittest.TestCase):
     def test_outlier_actions_missing_column_raises(self):
         with self.assertRaises(KeyError):
             drop_outliers(make_session(), "nope")
+
+
+class TestMessyFixtureFile(unittest.TestCase):
+    def test_profile_counts_on_messy_file(self):
+        session = DataSession.from_csv(MESSY_CSV)
+        profile = session.profile()
+        self.assertEqual(len(session.current), 6)
+        self.assertEqual(int(profile.loc["id", "missing"]), 1)
+        self.assertEqual(int(profile.loc["score", "missing"]), 1)
+        self.assertEqual(session.duplicate_count(), 1)
+
+    def test_full_pipeline_on_messy_file(self):
+        session = DataSession.from_csv(MESSY_CSV)
+        dup_entry = session.drop_exact_duplicates()
+        self.assertEqual((dup_entry.before, dup_entry.after), (6, 5))
+
+        impute_entry = impute_missing(session, "score", strategy="median")
+        self.assertEqual((impute_entry.before, impute_entry.after), (1, 0))
+
+        range_entry = apply_range_rule(session, "age", 0.0, 120.0)
+        self.assertEqual(range_entry.params["violations"], 1)
+        self.assertEqual(len(session.current), 5)
+
+        outlier_entry = detect_outliers(session, "score")
+        self.assertEqual(outlier_entry.params["outliers"], 1)
+
+        operations = [entry.operation for entry in session.audit_log]
+        self.assertEqual(
+            operations,
+            [
+                "drop_exact_duplicates",
+                "impute_missing",
+                "apply_range_rule",
+                "detect_outliers",
+            ],
+        )
+
+    def test_drop_duplicates_by_key_keeps_first_per_id(self):
+        session = DataSession.from_csv(MESSY_CSV)
+        entry = session.drop_duplicates_by_key("id")
+        self.assertEqual((entry.before, entry.after), (6, 4))
+        self.assertEqual(entry.params["key"], "id")
 
 
 if __name__ == "__main__":

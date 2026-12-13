@@ -149,5 +149,127 @@ class TestGuiApp(unittest.TestCase):
         pd.testing.assert_frame_equal(self.app.session.current, self.app.session.raw)
 
 
+class TestGuiChartsAndExport(unittest.TestCase):
+    def setUp(self):
+        import tkinter as tk
+
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Brak dostępnego display dla Tkinter: {exc}")
+        self.root.withdraw()
+        self.app = DataStudioApp(self.root)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.csv_path = Path(self.tmp.name) / "dane.csv"
+        self.csv_path.write_text(
+            "a;b;k\n1;2;x\n2;4;y\n3;6;x\n4;8;y\n5;10;x\n6;12;y\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(self.app.load_from_path(self.csv_path))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        self.root.destroy()
+
+    def _show(self, chart_type: str) -> None:
+        self.app.var_chart_type.set(chart_type)
+        self.app._refresh_chart_controls()
+        self.app.on_show_chart()
+
+    def test_show_histogram_embeds_canvas(self):
+        self.app.var_chart_column.set("a")
+        self._show("Histogram")
+        self.assertIsNotNone(self.app.current_figure)
+        self.assertEqual(len(self.app.chart_frame.winfo_children()), 1)
+        self.assertIn("Histogram: a", self.app.var_chart_info.get())
+
+    def test_redraw_replaces_previous_canvas(self):
+        self.app.var_chart_column.set("b")
+        self._show("Histogram")
+        first = self.app.current_figure
+        self._show("Korelacja (heatmapa)")
+        self.assertIsNot(self.app.current_figure, first)
+        self.assertEqual(len(self.app.chart_frame.winfo_children()), 1)
+
+    def test_scatter_controls_enabled_per_type(self):
+        self.app.var_chart_type.set("Wykres punktowy")
+        self.app._refresh_chart_controls()
+        self.assertEqual(str(self.app.combo_chart_x.cget("state")), "readonly")
+        self.assertEqual(str(self.app.combo_chart_y.cget("state")), "readonly")
+        self.assertEqual(str(self.app.combo_chart_column.cget("state")), "disabled")
+        self.app.var_chart_x.set("a")
+        self.app.var_chart_y.set("b")
+        self.app.on_show_chart()
+        self.assertIn("Wykres punktowy", self.app.var_chart_info.get())
+
+    def test_invalid_chart_column_blocked_and_keeps_previous(self):
+        self.app.var_chart_column.set("a")
+        self._show("Histogram")
+        previous = self.app.current_figure
+        with patch("tkinter.messagebox.showerror") as shown:
+            self.app.var_chart_column.set("k")
+            self.app.on_show_chart()
+        shown.assert_called_once()
+        self.assertIs(self.app.current_figure, previous)
+
+    def test_invalid_bins_blocked(self):
+        self.app.var_chart_column.set("a")
+        self.app.var_chart_bins.set("abc")
+        with patch("tkinter.messagebox.showerror") as shown:
+            self._show("Histogram")
+        shown.assert_called_once()
+        self.assertIsNone(self.app.current_figure)
+
+    def test_bar_counts_and_mean_by_category(self):
+        self.app.var_chart_column.set("k")
+        self._show("Wykres słupkowy")
+        self.assertIn("liczebności", self.app.var_chart_info.get())
+        self.app.var_chart_value.set("a")
+        self.app.on_show_chart()
+        self.assertIn("średnia a", self.app.var_chart_info.get())
+
+    def test_export_chart_png_and_pdf(self):
+        self.app.var_chart_column.set("a")
+        self._show("Histogram")
+        png_path = Path(self.tmp.name) / "wykres.png"
+        pdf_path = Path(self.tmp.name) / "wykres.pdf"
+        self.assertTrue(self.app.export_chart_to_path(png_path))
+        self.assertTrue(self.app.export_chart_to_path(pdf_path))
+        self.assertTrue(png_path.read_bytes().startswith(b"\x89PNG"))
+        self.assertTrue(pdf_path.read_bytes().startswith(b"%PDF"))
+
+    def test_export_chart_bad_suffix_blocked(self):
+        self.app.var_chart_column.set("a")
+        self._show("Histogram")
+        with patch("tkinter.messagebox.showerror") as shown:
+            result = self.app.export_chart_to_path(Path(self.tmp.name) / "wykres.gif")
+        self.assertFalse(result)
+        shown.assert_called_once()
+
+    def test_export_csv_is_reloadable(self):
+        self.app.on_drop_exact_duplicates()
+        out = Path(self.tmp.name) / "cleaned.csv"
+        self.assertTrue(self.app.export_csv_to_path(out))
+        reloaded = DataSession.from_csv(out)
+        self.assertEqual(list(reloaded.current.columns), ["a", "b", "k"])
+        self.assertEqual(len(reloaded.current), len(self.app.session.current))
+
+    def test_export_report_contains_audit_entries(self):
+        self.app.on_drop_exact_duplicates()
+        out = Path(self.tmp.name) / "audit_report.txt"
+        self.assertTrue(self.app.export_report_to_path(out))
+        content = out.read_text(encoding="utf-8")
+        self.assertIn("RAPORT ZMIAN", content)
+        self.assertIn("drop_exact_duplicates", content)
+
+    def test_loading_new_file_clears_chart(self):
+        self.app.var_chart_column.set("a")
+        self._show("Histogram")
+        self.assertIsNotNone(self.app.current_figure)
+        self.assertTrue(self.app.load_from_path(self.csv_path))
+        self.assertIsNone(self.app.current_figure)
+        self.assertEqual(len(self.app.chart_frame.winfo_children()), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
